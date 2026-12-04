@@ -1,0 +1,933 @@
+<!doctype html>
+<html lang="en">
+<head><meta name="robots" content="noindex,nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interference Lab</title>
+<style>
+  /* Layout: controls rail left, live views right; on phones the screen view pins to the top while controls scroll under it. */
+  :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#c9d1d9; --muted:#8b949e; --accent:#58a6ff; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px system-ui, sans-serif; }
+  body::before { content:""; position:fixed; inset:0 0 auto; height:env(safe-area-inset-top, 0px); z-index:10; background:var(--bg); }
+  header, .layout { padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); }
+  header { padding-block:10px; border-bottom:1px solid var(--border); }
+  header h1 { font-size:18px; margin:0; text-wrap:balance; } header p { margin:2px 0 0; color:var(--muted); font-size:12px; }
+  .layout { display:grid; grid-template-columns:290px minmax(0,1fr); grid-template-areas:"aside screen" "aside rest"; gap:12px; padding-block:12px; align-items:start; }
+  #screen-section { grid-area:screen; }
+  .rest { grid-area:rest; display:grid; gap:12px; min-width:0; }
+  aside { grid-area:aside; background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:10px 12px; position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; }
+  aside h3 { margin:12px 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .control { display:block; margin:6px 0 10px; }
+  .control-top { display:flex; justify-content:space-between; gap:8px; font-size:13px; }
+  .control output { color:var(--accent); font-variant-numeric:tabular-nums; }
+  .control input, .control select { width:100%; }
+  .control select { margin-top:4px; background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px; font:inherit; }
+  .control small { display:block; color:var(--muted); font-size:11px; line-height:1.3; }
+  .buttons { display:flex; gap:8px; margin-top:10px; }
+  button { flex:1; background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:8px; cursor:pointer; font:inherit; }
+  button:hover, button:focus-visible { border-color:var(--accent); outline:none; }
+  section { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:8px; min-width:0; }
+  section h2 { font-size:13px; margin:0 0 6px; color:var(--muted); font-weight:600; }
+  .row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:12px; }
+  canvas { display:block; max-width:100%; }
+  @media (max-width:1100px) { .row { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:800px) {
+    .layout { grid-template-columns:minmax(0,1fr); grid-template-areas:"screen" "aside" "rest"; }
+    #screen-section { position:sticky; top:env(safe-area-inset-top, 0px); z-index:5; box-shadow:0 6px 12px var(--bg); }
+    #screen-section h2 { display:none; }
+    aside { position:static; max-height:none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Interference Lab</h1>
+  <p>One amplitude model, many views: Σ (1/r)·e^{ikr} over sub-sources in every slit. Tap or drag on the curve to inspect a point.</p>
+</header>
+<div class="layout">
+  <section id="screen-section"><h2>Screen: intensity, particle buildup, setup</h2><div id="screen"></div></section>
+  <aside id="controls"></aside>
+  <div class="rest">
+    <div class="row">
+      <section><h2>Phasors (Feynman arrows) at selected x</h2><div id="phasor"></div></section>
+      <section><h2>Wave field between slits and screen</h2><div id="field"></div></section>
+    </div>
+    <section><h2>Amplitude graph: Mach-Zehnder interferometer</h2><div id="graph"></div></section>
+  </div>
+</div>
+<script type="module">
+const __m = {};
+__m['config'] = (() => {
+// Single source of truth for ALL tunable parameters and display constants.
+// Adding a parameter = adding one entry to PARAMS. Controls are generated from this metadata.
+//   kind: 'physics' -> recomputes the amplitude model and resets the particle buildup
+//         'sim'     -> affects only the simulation loop (no recompute)
+//         'graph'   -> affects only the amplitude-graph (Mach-Zehnder) view
+//         'view'    -> display-only choice (no recompute)
+//   options: [[value, label], ...] renders a dropdown instead of a slider.
+//   scale: 'log' renders a logarithmic slider.
+const PARAMS = {
+  wavelength:       { value: 500, min: 380, max: 750, step: 1,    unit: 'nm', label: 'Wavelength λ', kind: 'physics', group: 'Source' },
+  slitCount:        { value: 2,   min: 1,   max: 10,  step: 1,    unit: '',   label: 'Slit count N', kind: 'physics', group: 'Slits' },
+  slitSeparation:   { value: 100, min: 5,   max: 500, step: 1,    unit: 'µm', label: 'Slit separation d', kind: 'physics', group: 'Slits' },
+  slitWidth:        { value: 20,  min: 1,   max: 200, step: 1,    unit: 'µm', label: 'Slit width a', kind: 'physics', group: 'Slits' },
+  subSources:       { value: 16,  min: 1,   max: 64,  step: 1,    unit: '',   label: 'Sub-sources per slit M', kind: 'physics', group: 'Slits',
+                      tooltip: 'Finite slit width is modelled by M point sources spread across each slit.' },
+  screenDistance:   { value: 1,   min: 0.05, max: 5,  step: 0.01, unit: 'm',  label: 'Screen distance L', kind: 'physics', group: 'Screen' },
+  screenHalfWidth:  { value: 30,  min: 1,   max: 200, step: 1,    unit: 'mm', label: 'Screen half-width', kind: 'physics', group: 'Screen' },
+  detectorStrength: { value: 0,   min: 0,   max: 1,   step: 0.01, unit: '',   label: 'Which-path information', kind: 'physics', group: 'Detector',
+                      tooltip: 'Fringes fade because the detector becomes entangled with the particle (its per-slit states stop overlapping), not because anyone looks.' },
+  emissionRate:     { value: 300, min: 1,   max: 10000, step: 1,  unit: '/s', label: 'Particle emission rate', kind: 'sim', group: 'Simulation', scale: 'log' },
+  fieldView:        { value: 'ripples', options: [['ripples', 'Ripples: wave height now'], ['phase', 'Phase colors']],
+                      label: 'Wave field shows', kind: 'view', group: 'Wave field' },
+  mzPhase:          { value: 0,   min: 0,   max: 360, step: 1,    unit: '°',  label: 'MZ phase shift φ', kind: 'graph', group: 'Mach-Zehnder' },
+};
+
+// Display / numerics constants (no magic numbers in views).
+const DISPLAY = {
+  screenSamples: 800,          // points on the theoretical curve
+  histogramBins: 200,          // bins for particle buildup + inverse-CDF sampling
+  maxHitsPerFrame: 2000,       // safety cap on sampling per animation frame
+  screenLayout: { pad: 44, schematic: 120, plot: 240, ripple: 90, strip: 70, gap: 16 },
+  screenLayoutCompact: { pad: 18, schematic: 64, plot: 150, ripple: 64, strip: 44, gap: 20 },
+  // Shared animation clock: one wave cycle every 1/waveRevsPerSecond seconds (real light: ~10^15 Hz).
+  waveRevsPerSecond: 0.5, // used below compactWidth
+  compactWidth: 600,
+  dotAlpha: 0.35,
+  dotRadius: 1.1,
+  plotHeadroom: 0.9,           // fraction of plot height used by the max value
+  phasor: { size: 360, barWidth: 26 },
+  field: { cols: 200, rows: 120, fringesInView: 6, halfHeightFactor: 2.5, brightnessGamma: 0.6,
+           brightnessPercentile: 0.97, height: 300,
+           visualCrests: 16,  // ripple mode: crests drawn across the view (real λ is far smaller; not to scale)
+           crestRGB: [255, 176, 72], troughRGB: [72, 156, 255] },
+  graph: { height: 300 },
+  colors: { bg: '#0d1117', panel: '#161b22', grid: '#30363d', text: '#c9d1d9', muted: '#8b949e',
+            curve: '#f0f6fc', ripple: '#7ee0ff', envelope: 'rgba(240,246,252,0.45)', histogram: 'rgba(88,166,255,0.55)', select: '#f2cc60', resultant: '#ffffff' },
+};
+
+return { PARAMS, DISPLAY };
+})();
+__m['physics'] = (() => {
+// Pure physics: no DOM. One amplitude model shared by every view.
+// Complex numbers are plain {re, im} objects.
+const cx = (re = 0, im = 0) => ({ re, im });
+const cadd = (a, b) => cx(a.re + b.re, a.im + b.im);
+const cmul = (a, b) => cx(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
+const cconj = (a) => cx(a.re, -a.im);
+const cscale = (a, s) => cx(a.re * s, a.im * s);
+const cabs2 = (a) => a.re * a.re + a.im * a.im;
+const cabs = (a) => Math.sqrt(cabs2(a));
+const carg = (a) => Math.atan2(a.im, a.re);
+const cexpi = (t) => cx(Math.cos(t), Math.sin(t));
+
+/** Convert UI-unit config values to SI. */
+function toSI(v) {
+  return {
+    lambda: v.wavelength * 1e-9,
+    N: Math.round(v.slitCount),
+    d: v.slitSeparation * 1e-6,
+    a: v.slitWidth * 1e-6,
+    M: Math.round(v.subSources),
+    L: v.screenDistance,
+    X: v.screenHalfWidth * 1e-3,
+    gamma: 1 - v.detectorStrength,
+  };
+}
+
+function linspace(a, b, n) {
+  if (n === 1) return [a];
+  return Array.from({ length: n }, (_, i) => a + ((b - a) * i) / (n - 1));
+}
+
+function slitCenters(N, d) {
+  return Array.from({ length: N }, (_, j) => (j - (N - 1) / 2) * d);
+}
+
+/** Offsets of the M sub-sources across a slit of width a (midpoint rule). */
+function subSourceOffsets(a, M) {
+  if (M <= 1) return [0];
+  return Array.from({ length: M }, (_, m) => a * ((m + 0.5) / M - 0.5));
+}
+
+/**
+ * Per-slit amplitudes A_j at transverse position x, distance z past the slits.
+ * A_j = (1/M) Σ_sources (z/r) e^{ik(r-z)}. The common carrier e^{ikz} is dropped
+ * (global phase); (r - z) is computed in a cancellation-free form.
+ */
+function slitAmplitudes(x, z, p) {
+  const k = (2 * Math.PI) / p.lambda;
+  const offs = subSourceOffsets(p.a, p.M);
+  const inv = 1 / offs.length;
+  return slitCenters(p.N, p.d).map((c0) => {
+    let re = 0, im = 0;
+    for (const o of offs) {
+      const dx = x - (c0 + o);
+      const r = Math.hypot(z, dx);
+      const path = (dx * dx) / (r + z);
+      const w = (z / r) * inv;
+      re += w * Math.cos(k * path);
+      im += w * Math.sin(k * path);
+    }
+    return cx(re, im);
+  });
+}
+
+/**
+ * Combine per-slit amplitudes with which-path decoherence.
+ * I = Σ|A_j|² + γ Σ_{j<k} 2 Re(A_j A_k*) = incoherent + γ (|ΣA|² − Σ|A|²).
+ */
+function combine(amps, gamma = 1) {
+  let sum = cx(), incoherent = 0;
+  for (const A of amps) { sum = cadd(sum, A); incoherent += cabs2(A); }
+  const coherent = cabs2(sum);
+  return { sum, incoherent, coherent, intensity: incoherent + gamma * (coherent - incoherent) };
+}
+
+function intensityAt(x, p, gamma = p.gamma) {
+  return combine(slitAmplitudes(x, p.L, p), gamma).intensity;
+}
+
+function intensityProfile(xs, p, gamma = p.gamma) {
+  const out = new Float64Array(xs.length);
+  for (let i = 0; i < xs.length; i++) out[i] = intensityAt(xs[i], p, gamma);
+  return out;
+}
+
+/** Normalized cumulative distribution of non-negative weights. */
+function buildCDF(w) {
+  const cdf = new Float64Array(w.length);
+  let acc = 0;
+  for (let i = 0; i < w.length; i++) { acc += Math.max(0, w[i]); cdf[i] = acc; }
+  for (let i = 0; i < w.length; i++) cdf[i] = acc > 0 ? cdf[i] / acc : (i + 1) / w.length;
+  return cdf;
+}
+
+/** Inverse-CDF: first index i with cdf[i] > u. */
+function sampleIndex(cdf, u) {
+  let lo = 0, hi = cdf.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (cdf[mid] > u) hi = mid; else lo = mid + 1; }
+  return lo;
+}
+
+function sampleHits(cdf, n, rng = Math.random) {
+  const out = new Int32Array(n);
+  for (let i = 0; i < n; i++) out[i] = sampleIndex(cdf, rng());
+  return out;
+}
+
+function visibility(I) {
+  let mx = -Infinity, mn = Infinity;
+  for (const v of I) { if (v > mx) mx = v; if (v < mn) mn = v; }
+  return (mx - mn) / (mx + mn);
+}
+
+/** Seedable PRNG (mulberry32) for reproducible tests. */
+function mulberry32(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Coherent field between slits and screen on a (cols × rows) grid.
+ * Column = distance z in (zMax/cols .. zMax], row = transverse x in [-xHalf, xHalf].
+ * Returns magnitude and phase (carrier e^{ikz} removed) as Float32Arrays, row-major.
+ */
+function fieldGrid(p, { cols, rows, zMax, xHalf }) {
+  const mag = new Float32Array(cols * rows), phase = new Float32Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    const x = xHalf - (2 * xHalf * (r + 0.5)) / rows;
+    for (let c = 0; c < cols; c++) {
+      const z = (zMax * (c + 1)) / cols;
+      const s = combine(slitAmplitudes(x, z, p), 1).sum;
+      mag[r * cols + c] = cabs(s);
+      phase[r * cols + c] = carg(s);
+    }
+  }
+  return { mag, phase };
+}
+
+/**
+ * Mach-Zehnder: BS = (1/√2)[[1, i],[i, 1]], phase φ on upper arm.
+ * Quantum: amplitudes multiply along edges, sum over paths, then square.
+ * Classical: probabilities multiply along edges, sum over paths.
+ */
+function machZehnder(phi) {
+  const t = cx(Math.SQRT1_2, 0), rf = cx(0, Math.SQRT1_2), ph = cexpi(phi);
+  // paths to D1: upper (t, phase, t) + lower (r, r);  to D2: upper (t, phase, r) + lower (r, t)
+  const paths = {
+    d1: [[t, ph, t], [rf, cx(1, 0), rf]],
+    d2: [[t, ph, rf], [rf, cx(1, 0), t]],
+  };
+  const pathAmp = (edges) => edges.reduce(cmul, cx(1, 0));
+  const res = {};
+  for (const k of ['d1', 'd2']) {
+    const amps = paths[k].map(pathAmp);
+    res[k] = {
+      pathAmps: amps,
+      quantum: cabs2(amps.reduce(cadd, cx())),
+      classical: amps.reduce((s, a) => s + cabs2(a), 0),
+    };
+  }
+  return res;
+}
+
+return { cx, cadd, cmul, cconj, cscale, cabs2, cabs, carg, cexpi, toSI, linspace, slitCenters, subSourceOffsets, slitAmplitudes, combine, intensityAt, intensityProfile, buildCDF, sampleIndex, sampleHits, visibility, mulberry32, fieldGrid, machZehnder };
+})();
+__m['state'] = (() => {
+// Reactive store: config values + derived physics, with subscribe/notify.
+const { PARAMS, DISPLAY } = __m['config'];
+const P = __m['physics'];
+
+const listeners = new Set();
+
+const store = {
+  values: Object.fromEntries(Object.entries(PARAMS).map(([k, m]) => [k, m.value])),
+  derived: null,
+  hits: null,
+  paused: false,
+  selectedX: 0,
+  selectionLocked: false,
+
+  subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  notify(reason) { for (const fn of listeners) fn(reason, store); },
+
+  set(key, value) {
+    store.values[key] = value;
+    if (PARAMS[key].kind === 'physics') { recompute(); resetHits(); }
+    store.notify(key);
+  },
+  select(x, lock = store.selectionLocked) {
+    store.selectedX = x; store.selectionLocked = lock; store.notify('select');
+  },
+  setPaused(v) { store.paused = v; store.notify('paused'); },
+  reset() { resetHits(); store.notify('reset'); },
+
+  /** Advance the particle simulation by dt seconds. */
+  step(dt) {
+    if (store.paused) return;
+    const h = store.hits, { cdf, binCenters, binWidth } = store.derived;
+    h.carry += store.values.emissionRate * dt;
+    const n = Math.min(Math.floor(h.carry), DISPLAY.maxHitsPerFrame);
+    h.carry -= Math.floor(h.carry);
+    for (let i = 0; i < n; i++) {
+      const b = P.sampleIndex(cdf, Math.random());
+      h.counts[b]++; h.total++;
+      h.pending.push(binCenters[b] + (Math.random() - 0.5) * binWidth);
+    }
+    if (n) store.notify('hits');
+  },
+};
+
+function recompute() {
+  const p = P.toSI(store.values);
+  const xs = P.linspace(-p.X, p.X, DISPLAY.screenSamples);
+  // One pass: mixed intensity (what particles sample) + coherent wave ψ = ΣA_j (what ripples).
+  const curve = new Float64Array(xs.length), psiRe = new Float64Array(xs.length), psiIm = new Float64Array(xs.length);
+  let psiMax = 0;
+  xs.forEach((x, i) => {
+    const c = P.combine(P.slitAmplitudes(x, p.L, p), p.gamma);
+    // Reference the phase to the wavefront arriving from the slit-array center, k(√(L²+x²) − L),
+    // so the drawn height shows fringes rising and falling instead of the curvature's rapid spin.
+    const ref = P.cexpi((-2 * Math.PI / p.lambda) * (x * x) / (Math.hypot(p.L, x) + p.L));
+    const s = P.cmul(c.sum, ref);
+    curve[i] = c.intensity; psiRe[i] = s.re; psiIm[i] = s.im;
+    psiMax = Math.max(psiMax, Math.sqrt(c.coherent));
+  });
+  const bins = DISPLAY.histogramBins, binWidth = (2 * p.X) / bins;
+  const binCenters = Array.from({ length: bins }, (_, i) => -p.X + (i + 0.5) * binWidth);
+  const binI = P.intensityProfile(binCenters, p);
+  const binTotal = binI.reduce((s, v) => s + v, 0);
+  const binProb = binI.map((v) => v / binTotal);
+  store.derived = {
+    p, xs, curve, curveMax: Math.max(...curve), psiRe, psiIm, psiMax,
+    binCenters, binWidth, binProb, maxProb: Math.max(...binProb), cdf: P.buildCDF(binI),
+    fringeSpacing: p.N > 1 ? (p.lambda * p.L) / p.d : null,
+  };
+}
+
+function resetHits() {
+  store.hits = { counts: new Uint32Array(DISPLAY.histogramBins), total: 0, carry: 0, pending: [], cleared: true };
+}
+
+recompute();
+resetHits();
+
+return { store };
+})();
+__m['ui/controls'] = (() => {
+// Controls generated FROM config metadata. Adding a PARAMS entry adds a slider.
+const { PARAMS } = __m['config'];
+
+const fmt = (v, m) => `${Number.isInteger(m.step) ? Math.round(v) : v.toFixed(2)}${m.unit ? ' ' + m.unit : ''}`;
+const LOG_STEPS = 1000;
+
+function selectControl(key, m, store) {
+  const row = document.createElement('label'); row.className = 'control';
+  const name = document.createElement('span'); name.textContent = m.label;
+  const sel = document.createElement('select'); sel.id = `ctl-${key}`;
+  for (const [v, text] of m.options) { const o = document.createElement('option'); o.value = v; o.textContent = text; sel.appendChild(o); }
+  sel.value = store.values[key];
+  sel.addEventListener('change', () => store.set(key, sel.value));
+  const top = document.createElement('div'); top.className = 'control-top'; top.append(name);
+  row.append(top, sel);
+  return row;
+}
+
+function createControls(root, store) {
+  let currentGroup = null;
+  for (const [key, m] of Object.entries(PARAMS)) {
+    if (m.group !== currentGroup) {
+      currentGroup = m.group;
+      const h = document.createElement('h3'); h.textContent = m.group; root.appendChild(h);
+    }
+    if (m.options) { root.appendChild(selectControl(key, m, store)); continue; }
+    const row = document.createElement('label');
+    row.className = 'control';
+    if (m.tooltip) row.title = m.tooltip;
+    const name = document.createElement('span'); name.textContent = m.label + (m.tooltip ? ' ⓘ' : '');
+    const out = document.createElement('output');
+    const input = document.createElement('input');
+    input.type = 'range';
+    const isLog = m.scale === 'log';
+    if (isLog) {
+      Object.assign(input, { min: 0, max: LOG_STEPS, step: 1 });
+      const toSlider = (v) => (Math.log(v / m.min) / Math.log(m.max / m.min)) * LOG_STEPS;
+      input.value = toSlider(m.value);
+    } else {
+      Object.assign(input, { min: m.min, max: m.max, step: m.step, value: m.value });
+    }
+    const read = () => isLog
+      ? Math.round(m.min * Math.pow(m.max / m.min, input.value / LOG_STEPS))
+      : Number(input.value);
+    out.textContent = fmt(store.values[key], m);
+    input.addEventListener('input', () => { const v = read(); out.textContent = fmt(v, m); store.set(key, v); });
+    const top = document.createElement('div'); top.className = 'control-top'; top.append(name, out);
+    row.append(top, input);
+    if (m.tooltip) { const tip = document.createElement('small'); tip.textContent = m.tooltip; row.appendChild(tip); }
+    root.appendChild(row);
+  }
+  const buttons = document.createElement('div'); buttons.className = 'buttons';
+  const pause = document.createElement('button');
+  const syncPause = () => { pause.textContent = store.paused ? '▶ Resume' : '⏸ Pause'; };
+  pause.onclick = () => { store.setPaused(!store.paused); syncPause(); };
+  const reset = document.createElement('button'); reset.textContent = '↺ Reset hits';
+  reset.onclick = () => store.reset();
+  syncPause();
+  buttons.append(pause, reset);
+  root.appendChild(buttons);
+}
+
+return { createControls };
+})();
+__m['views/color'] = (() => {
+// Visible wavelength (nm) -> CSS rgb, standard piecewise approximation.
+function wavelengthToRGB(nm, alpha = 1) {
+  let r = 0, g = 0, b = 0;
+  if (nm < 440) { r = (440 - nm) / 60; b = 1; }
+  else if (nm < 490) { g = (nm - 440) / 50; b = 1; }
+  else if (nm < 510) { g = 1; b = (510 - nm) / 20; }
+  else if (nm < 580) { r = (nm - 510) / 70; g = 1; }
+  else if (nm < 645) { r = 1; g = (645 - nm) / 65; }
+  else { r = 1; }
+  const f = nm < 420 ? 0.3 + (0.7 * (nm - 380)) / 40 : nm > 700 ? 0.3 + (0.7 * (750 - nm)) / 50 : 1;
+  const c = (v) => Math.round(255 * Math.pow(v * f, 0.8));
+  return `rgba(${c(r)},${c(g)},${c(b)},${alpha})`;
+}
+
+const slitColor = (j, N) => `hsl(${(j * 360) / Math.max(N, 1)}, 80%, 62%)`;
+
+/** HSV (h in radians) -> [r,g,b] 0..255 */
+function hsv(h, s, v) {
+  h = ((h % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  const hh = h / (Math.PI / 3), i = Math.floor(hh), f = hh - i;
+  const p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+  const [r, g, b] = [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6];
+  return [r * 255, g * 255, b * 255];
+}
+
+return { wavelengthToRGB, slitColor, hsv };
+})();
+__m['views/screen'] = (() => {
+// Screen view: schematic (top), theoretical intensity + particle histogram (middle),
+// accumulating dots on a detector strip (bottom). Hover selects x; click locks/unlocks.
+const { DISPLAY } = __m['config'];
+const { wavelengthToRGB } = __m['views/color'];
+
+function createScreenView(root, store) {
+  const C = DISPLAY.colors;
+  let Lay = DISPLAY.screenLayout, H = 0, plotTop = 0, rippleTop = 0, stripTop = 0, compact = false;
+  const canvas = document.createElement('canvas');
+  const dots = document.createElement('canvas');
+  root.appendChild(canvas);
+  const ctx = canvas.getContext('2d'), dctx = dots.getContext('2d');
+  let W = 0, dpr = 1;
+
+  const xToPx = (x) => Lay.pad + ((x + store.derived.p.X) / (2 * store.derived.p.X)) * (W - 2 * Lay.pad);
+  const pxToX = (px) => ((px - Lay.pad) / (W - 2 * Lay.pad)) * 2 * store.derived.p.X - store.derived.p.X;
+
+  function resize() {
+    dpr = window.devicePixelRatio || 1;
+    W = root.clientWidth;
+    compact = W < DISPLAY.compactWidth;
+    Lay = compact ? DISPLAY.screenLayoutCompact : DISPLAY.screenLayout;
+    H = Lay.schematic + Lay.gap + Lay.plot + Lay.gap + Lay.ripple + Lay.gap + Lay.strip + 20;
+    plotTop = Lay.schematic + Lay.gap; rippleTop = plotTop + Lay.plot + Lay.gap; stripTop = rippleTop + Lay.ripple + Lay.gap;
+    for (const c of [canvas, dots]) { c.width = W * dpr; c.height = Lay.strip * dpr; }
+    canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    store.hits.cleared = true;
+    redrawDotsFromHistogram();
+  }
+
+  function redrawDotsFromHistogram() {
+    // After a resize, re-scatter dots from the histogram so the strip survives.
+    dctx.clearRect(0, 0, W, Lay.strip);
+    const { binCenters, binWidth } = store.derived, h = store.hits;
+    const pending = [];
+    h.counts.forEach((n, b) => { for (let i = 0; i < Math.min(n, 400); i++) pending.push(binCenters[b] + (Math.random() - 0.5) * binWidth); });
+    h.pending = pending.concat(h.pending);
+    h.cleared = false;
+  }
+
+  function flushDots() {
+    const h = store.hits;
+    if (h.cleared) { dctx.clearRect(0, 0, W, Lay.strip); h.cleared = false; }
+    dctx.fillStyle = wavelengthToRGB(store.values.wavelength, DISPLAY.dotAlpha);
+    for (const x of h.pending) {
+      dctx.beginPath();
+      dctx.arc(xToPx(x), 4 + Math.random() * (Lay.strip - 8), DISPLAY.dotRadius, 0, 2 * Math.PI);
+      dctx.fill();
+    }
+    h.pending.length = 0;
+  }
+
+  function drawSchematic() {
+    const { p } = store.derived, h = Lay.schematic, mid = h / 2;
+    const srcX = Lay.pad, barX = W * 0.35, scrX = W - Lay.pad;
+    const light = wavelengthToRGB(store.values.wavelength);
+    const span = (p.N - 1) * p.d + p.a, s = (h * 0.75) / span;
+    const centers = Array.from({ length: p.N }, (_, j) => (j - (p.N - 1) / 2) * p.d);
+    // rays
+    ctx.strokeStyle = wavelengthToRGB(store.values.wavelength, 0.25); ctx.lineWidth = 1;
+    for (const c of centers) {
+      const y = mid + c * s;
+      ctx.beginPath(); ctx.moveTo(srcX, mid); ctx.lineTo(barX, y); ctx.stroke();
+      for (const t of [-0.35, 0, 0.35]) { ctx.beginPath(); ctx.moveTo(barX, y); ctx.lineTo(scrX, mid + t * h); ctx.stroke(); }
+    }
+    // source
+    ctx.fillStyle = light; ctx.beginPath(); ctx.arc(srcX, mid, 6, 0, 2 * Math.PI); ctx.fill();
+    // barrier with slits to relative scale
+    ctx.fillStyle = C.muted;
+    const openings = centers.map((c) => [mid + (c - p.a / 2) * s, mid + (c + p.a / 2) * s]);
+    let y0 = 4;
+    for (const [a, b] of openings) { ctx.fillRect(barX - 3, y0, 6, Math.max(0, a - y0)); y0 = b; }
+    ctx.fillRect(barX - 3, y0, 6, h - 4 - y0);
+    // screen
+    ctx.fillStyle = C.text; ctx.fillRect(scrX - 2, 4, 4, h - 8);
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui';
+    if (compact) return;
+    ctx.fillText('source', srcX - 16, h - 2);
+    ctx.fillText(`slits (to relative scale): N=${p.N}, d=${store.values.slitSeparation} µm, a=${store.values.slitWidth} µm`, barX - 60, h - 2);
+    ctx.fillText(`screen @ L=${p.L} m (horizontal not to scale)`, scrX - 220, 12);
+  }
+
+  function drawPlot() {
+    const { p, xs, curve, curveMax, binCenters, binWidth, binProb, maxProb, fringeSpacing } = store.derived;
+    const h = store.hits, top = plotTop, Hp = Lay.plot, base = top + Hp;
+    const scale = Hp * DISPLAY.plotHeadroom;
+    ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(Lay.pad, base); ctx.lineTo(W - Lay.pad, base); ctx.stroke();
+    // ticks (mm)
+    const Xmm = p.X * 1e3, stepMm = niceStep(Xmm / 4);
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+    for (let t = -Math.floor(Xmm / stepMm) * stepMm; t <= Xmm - stepMm / 2; t += stepMm) {
+      const px = xToPx(t * 1e-3);
+      ctx.beginPath(); ctx.moveTo(px, base); ctx.lineTo(px, base + 4); ctx.stroke();
+      ctx.fillText(`${+t.toFixed(3)}`, px, base + 15);
+    }
+    ctx.textAlign = 'right'; ctx.fillText('x (mm)', W - Lay.pad, base + 15 - 0); ctx.textAlign = 'left';
+    ctx.textAlign = 'left';
+    // histogram
+    if (h.total > 0) {
+      ctx.fillStyle = C.histogram;
+      const bw = xToPx(binWidth) - xToPx(0);
+      for (let i = 0; i < binCenters.length; i++) {
+        const bh = Math.min(Hp, ((h.counts[i] / h.total) / maxProb) * scale);
+        ctx.fillRect(xToPx(binCenters[i]) - bw / 2, base - bh, Math.max(1, bw - 0.5), bh);
+      }
+    }
+    // theory curve
+    ctx.strokeStyle = C.curve; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (let i = 0; i < xs.length; i++) {
+      const px = xToPx(xs[i]), py = base - (curve[i] / curveMax) * scale;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.stroke();
+    // selection
+    const sx = xToPx(store.selectedX);
+    ctx.strokeStyle = C.select; ctx.setLineDash(store.selectionLocked ? [] : [4, 4]);
+    ctx.beginPath(); ctx.moveTo(sx, top); ctx.lineTo(sx, base); ctx.stroke(); ctx.setLineDash([]);
+    // legend
+    ctx.fillStyle = C.text; ctx.font = '12px system-ui';
+    const info = [
+      `hits: ${h.total.toLocaleString()}${store.paused ? ' (paused)' : ''}`,
+      fringeSpacing ? `λL/d = ${(fringeSpacing * 1e3).toFixed(3)} mm` : 'single slit',
+      `first envelope zero λL/a = ${((p.lambda * p.L / p.a) * 1e3).toFixed(2)} mm`,
+      `coherence γ = ${p.gamma.toFixed(2)}`,
+    ];
+    (compact ? info.filter((_, i) => i !== 2) : info).forEach((s, i) => ctx.fillText(s, Lay.pad + 4, top + 14 + i * 15));
+    if (compact) return;
+    ctx.fillStyle = C.muted;
+    ctx.fillText('— theory I(x)   ▮ particle histogram   (hover to inspect, click to lock)', W - Lay.pad - 420, top + 14);
+  }
+
+  // Wave height at the screen right now, Re(ψ e^{-iωt}), inside the fixed envelope ±√(I/Imax).
+  // The particles sample the envelope squared, never the moving height.
+  function drawRipple(t) {
+    const { xs, curve, curveMax, psiRe, psiIm, psiMax, p } = store.derived;
+    const labelH = 12, mid = rippleTop + labelH + (Lay.ripple - labelH) / 2, amp = ((Lay.ripple - labelH) / 2) * 0.92;
+    const wt = 2 * Math.PI * DISPLAY.waveRevsPerSecond * t, cw = Math.cos(wt), sw = Math.sin(wt);
+    ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(Lay.pad, mid); ctx.lineTo(W - Lay.pad, mid); ctx.stroke();
+    ctx.fillStyle = 'rgba(240,246,252,0.06)'; ctx.strokeStyle = C.envelope; ctx.setLineDash([3, 3]);
+    for (const sign of [1, -1]) {
+      ctx.beginPath();
+      xs.forEach((x, i) => { const y = mid - sign * Math.sqrt(curve[i] / curveMax) * amp; i ? ctx.lineTo(xToPx(x), y) : ctx.moveTo(xToPx(x), y); });
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = C.ripple; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.2 + 0.8 * p.gamma;
+    ctx.beginPath();
+    xs.forEach((x, i) => {
+      const h = (psiRe[i] * cw + psiIm[i] * sw) / (psiMax || 1);
+      const y = mid - h * amp; i ? ctx.lineTo(xToPx(x), y) : ctx.moveTo(xToPx(x), y);
+    });
+    ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui';
+    const label = p.gamma < 1
+      ? 'wave height now (faded: with which-path info there is no single wave); dashed = envelope'
+      : 'wave height now, along the arriving wavefront, inside its envelope (dashed). Hits pile up as envelope², not the moving height';
+    ctx.fillText(compact ? 'wave height now; dashed = envelope' : label, Lay.pad, rippleTop + 10);
+  }
+
+  function draw(t) {
+    if (!W) return;
+    flushDots();
+    ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, H);
+    drawSchematic();
+    drawPlot();
+    drawRipple(t);
+    ctx.fillStyle = '#000'; ctx.fillRect(Lay.pad, stripTop, W - 2 * Lay.pad, Lay.strip);
+    ctx.drawImage(dots, 0, 0, dots.width, dots.height, 0, stripTop, W, Lay.strip);
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui';
+    ctx.fillText(compact ? 'detector screen' : 'detector screen (each dot = one particle)', Lay.pad, stripTop + Lay.strip + 14);
+  }
+
+  // Mouse: hover selects, click locks/unlocks. Touch: tap or horizontal drag selects and locks.
+  canvas.style.touchAction = 'pan-y';
+  const clampPx = (px) => Math.min(W - Lay.pad, Math.max(Lay.pad, px));
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse') { if (!store.selectionLocked && e.offsetX >= Lay.pad && e.offsetX <= W - Lay.pad) store.select(pxToX(e.offsetX), false); }
+    else if (e.buttons || e.pressure > 0) store.select(pxToX(clampPx(e.offsetX)), true);
+  });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') store.select(pxToX(clampPx(e.offsetX)), !store.selectionLocked);
+    else store.select(pxToX(clampPx(e.offsetX)), true);
+  });
+  let lastT = 0;
+  window.addEventListener('resize', () => { resize(); draw(lastT); });
+  resize();
+  return { frame(t) { lastT = t; draw(t); } };
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+}
+
+return { createScreenView };
+})();
+__m['views/phasor'] = (() => {
+// Phasor view (Feynman arrows) at the selected screen point.
+// Coherent part: per-slit arrows tip-to-tail -> resultant. Which-path part: per-slit
+// arrows from the origin whose squared lengths add as probabilities.
+const { DISPLAY } = __m['config'];
+const P = __m['physics'];
+const { slitColor } = __m['views/color'];
+
+function createPhasorView(root, store) {
+  const C = DISPLAY.colors, S = DISPLAY.phasor.size, BW = DISPLAY.phasor.barWidth;
+  const canvas = document.createElement('canvas'); root.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  let W = 0;
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1; W = root.clientWidth;
+    canvas.width = W * dpr; canvas.height = S * dpr; canvas.style.width = W + 'px'; canvas.style.height = S + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function arrow(x0, y0, x1, y1, color, alpha = 1, dash = []) {
+    ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2; ctx.setLineDash(dash);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
+    const a = Math.atan2(y1 - y0, x1 - x0), L = Math.min(9, Math.hypot(x1 - x0, y1 - y0) * 0.4);
+    ctx.beginPath(); ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 - L * Math.cos(a - 0.4), y1 - L * Math.sin(a - 0.4));
+    ctx.lineTo(x1 - L * Math.cos(a + 0.4), y1 - L * Math.sin(a + 0.4)); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function draw() {
+    if (!W) return;
+    const { p, curveMax } = store.derived, x = store.selectedX;
+    const amps = P.slitAmplitudes(x, p.L, p), comb = P.combine(amps, p.gamma), g = p.gamma;
+    ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, S);
+    const barsW = 3 * (BW + 14) + 10, diagW = W - barsW;
+    const cxp = diagW / 2, cyp = S / 2 + 6;
+    const totalLen = amps.reduce((s, a) => s + P.cabs(a), 0) || 1;
+    const scale = (Math.min(diagW, S) * 0.42) / totalLen;
+    // axes
+    ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cxp - diagW * 0.45, cyp); ctx.lineTo(cxp + diagW * 0.45, cyp);
+    ctx.moveTo(cxp, cyp - S * 0.45); ctx.lineTo(cxp, cyp + S * 0.45); ctx.stroke();
+    // coherent chain (fades as which-path info grows)
+    let tx = cxp, ty = cyp;
+    amps.forEach((A, j) => {
+      const nx = tx + A.re * scale, ny = ty - A.im * scale;
+      arrow(tx, ty, nx, ny, slitColor(j, p.N), 0.15 + 0.85 * g);
+      tx = nx; ty = ny;
+    });
+    arrow(cxp, cyp, tx, ty, C.resultant, 0.2 + 0.8 * g);
+    // which-path: separate per-slit arrows from origin, dashed (added as probabilities)
+    if (g < 1) amps.forEach((A, j) => arrow(cxp, cyp, cxp + A.re * scale, cyp - A.im * scale, slitColor(j, p.N), 1 - g, [3, 3]));
+    // bars: Σ|A_j|² (stacked), |ΣA|², and actual I = mix
+    const maxBar = Math.max(comb.incoherent, comb.coherent, 1e-12), bh = S - 70;
+    const by = S - 30, bx0 = diagW + 10;
+    let acc = 0;
+    amps.forEach((A, j) => {
+      const h = (P.cabs2(A) / maxBar) * bh;
+      ctx.fillStyle = slitColor(j, p.N); ctx.fillRect(bx0, by - acc - h, BW, h); acc += h;
+    });
+    ctx.fillStyle = C.resultant; ctx.fillRect(bx0 + BW + 14, by - (comb.coherent / maxBar) * bh, BW, (comb.coherent / maxBar) * bh);
+    ctx.fillStyle = C.select; ctx.fillRect(bx0 + 2 * (BW + 14), by - (comb.intensity / maxBar) * bh, BW, (comb.intensity / maxBar) * bh);
+    ctx.fillStyle = C.muted; ctx.font = '10px system-ui'; ctx.textAlign = 'center';
+    ['Σ|Aj|²', '|ΣAj|²', 'I(x)'].forEach((t, i) => ctx.fillText(t, bx0 + i * (BW + 14) + BW / 2, by + 12));
+    ctx.textAlign = 'left';
+    // text
+    ctx.fillStyle = C.text; ctx.font = '12px system-ui';
+    const lines = [
+      `x = ${(x * 1e3).toFixed(3)} mm ${store.selectionLocked ? '(locked)' : ''}`,
+      `|resultant|² = ${comb.coherent.toFixed(4)}`,
+      `Σ|Aj|² = ${comb.incoherent.toFixed(4)}`,
+      `I = Σ|Aj|² + γ(|ΣA|² − Σ|Aj|²) = ${comb.intensity.toFixed(4)}`,
+      `curve height I/Imax = ${(comb.intensity / curveMax).toFixed(3)}`,
+    ];
+    lines.forEach((s, i) => ctx.fillText(s, 8, 16 + i * 15));
+    if (g < 1) { ctx.fillStyle = C.muted; ctx.fillText(`dashed: per-slit arrows added as probabilities`, 8, S - 8); }
+  }
+
+  window.addEventListener('resize', () => { resize(); dirty = true; });
+  let dirty = true;
+  store.subscribe((reason) => { if (reason !== 'hits') dirty = true; });
+  resize();
+  return { frame() { if (dirty) { draw(); dirty = false; } } };
+}
+
+return { createPhasorView };
+})();
+__m['views/field'] = (() => {
+// Wave field heatmap between slits and screen: hue = phase, brightness = |amplitude|.
+// Computed on a downsampled grid only when physics changes; animated by rotating phase (× e^{-iωt}).
+const { DISPLAY } = __m['config'];
+const P = __m['physics'];
+const { hsv } = __m['views/color'];
+
+function createFieldView(root, store) {
+  const F = DISPLAY.field, C = DISPLAY.colors;
+  const canvas = document.createElement('canvas'); root.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  const off = document.createElement('canvas'); off.width = F.cols; off.height = F.rows;
+  const octx = off.getContext('2d'), img = octx.createImageData(F.cols, F.rows);
+  let W = 0, grid = null, bright = null, amp = null, win = null, timer = null;
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1; W = root.clientWidth;
+    canvas.width = W * dpr; canvas.height = F.height * dpr; canvas.style.width = W + 'px'; canvas.style.height = F.height + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function compute() {
+    const p = store.derived.p;
+    const xHalf = (F.halfHeightFactor * ((p.N - 1) * p.d + p.a)) / 2;
+    const dEff = p.N > 1 ? p.d : p.a;
+    const zMax = Math.min(p.L, (2 * xHalf * dEff) / (p.lambda * F.fringesInView));
+    win = { xHalf, zMax };
+    grid = P.fieldGrid(p, { cols: F.cols, rows: F.rows, zMax, xHalf });
+    const sorted = Float32Array.from(grid.mag).sort();
+    const ref = sorted[Math.floor(sorted.length * F.brightnessPercentile)] || 1;
+    bright = grid.mag.map((m) => Math.min(1, Math.pow(m / ref, F.brightnessGamma)));
+    amp = grid.mag.map((m) => Math.min(1, m / ref));
+  }
+
+  function draw(t) {
+    if (!W || !grid) return;
+    const wt = 2 * Math.PI * DISPLAY.waveRevsPerSecond * t, d = img.data;
+    const ripples = store.values.fieldView === 'ripples';
+    for (let i = 0; i < grid.mag.length; i++) {
+      let r, g, b;
+      if (ripples) {
+        // Signed wave height now: |ψ| cos(phase + k_vis z − ωt). Crests warm, troughs cool, still water dark.
+        const col = i % F.cols, carrier = (2 * Math.PI * F.visualCrests * (col + 1)) / F.cols;
+        const h = amp[i] * Math.cos(grid.phase[i] + carrier - wt);
+        const [cr, cg, cb] = h >= 0 ? F.crestRGB : F.troughRGB, s = Math.abs(h);
+        r = cr * s; g = cg * s; b = cb * s;
+      } else {
+        [r, g, b] = hsv(grid.phase[i] - wt, 0.85, bright[i]);
+      }
+      d[4 * i] = r; d[4 * i + 1] = g; d[4 * i + 2] = b; d[4 * i + 3] = 255;
+    }
+    octx.putImageData(img, 0, 0);
+    const bar = 10, labelH = 18;
+    ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, F.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, bar, 0, W - bar, F.height - labelH);
+    // barrier with slit openings at left edge, same transverse scale as the field
+    const p = store.derived.p, h = F.height - labelH, toY = (x) => h / 2 - (x / win.xHalf) * (h / 2);
+    ctx.fillStyle = C.muted; ctx.fillRect(0, 0, bar, h);
+    ctx.fillStyle = '#000';
+    for (const c of P.slitCenters(p.N, p.d)) ctx.fillRect(0, toY(c + p.a / 2), bar, Math.max(1, toY(c - p.a / 2) - toY(c + p.a / 2)));
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui';
+    const legend = store.values.fieldView === 'ripples'
+      ? 'orange = crest, blue = trough, dark = still water; crest spacing not to scale'
+      : 'hue = phase, brightness = |amplitude|';
+    ctx.fillText(`z: 0 → ${(win.zMax * 1e3).toFixed(1)} mm, x: ±${(win.xHalf * 1e6).toFixed(0)} µm. ${legend}`, 4, F.height - 5);
+  }
+
+  function schedule() { clearTimeout(timer); timer = setTimeout(compute, 60); }
+  store.subscribe((reason) => { if (['hits', 'select', 'paused', 'reset'].includes(reason)) return; schedule(); });
+  window.addEventListener('resize', resize);
+  resize(); compute();
+  return { frame(t) { draw(t); } };
+}
+
+return { createFieldView };
+})();
+__m['views/graph'] = (() => {
+// Amplitude graph view — Mach-Zehnder preset. Classical (probabilities multiply along edges,
+// add across paths) vs quantum (amplitudes multiply along edges, add across paths, then square).
+const { DISPLAY } = __m['config'];
+const { machZehnder } = __m['physics'];
+
+function createGraphView(root, store) {
+  const C = DISPLAY.colors, PH = DISPLAY.graph.height;
+  let H = PH, stacked = false;
+  const canvas = document.createElement('canvas'); root.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  let W = 0;
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1; W = root.clientWidth;
+    stacked = W < DISPLAY.compactWidth; H = stacked ? 2 * PH + 20 : PH;
+    canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function panel(x0, y0, w, title, probs, phi) {
+    const top = y0 + 74, low = y0 + PH - 50, high = top + 30;
+    const sx = x0 + 20, b1 = x0 + w * 0.22, b2 = x0 + w * 0.62, det = x0 + w * 0.82;
+    ctx.fillStyle = C.text; ctx.font = '13px system-ui'; ctx.fillText(title, x0 + 10, y0 + 18);
+    ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 2;
+    const line = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
+    line(sx, low, b1, low);                   // source -> BS1
+    line(b1, low, b2, low); line(b2, low, b2, high); // lower arm: BS1 -> mirror -> BS2
+    line(b1, low, b1, high); line(b1, high, b2, high); // upper arm: BS1 -> mirror -> BS2
+    line(b2, high, det, high); line(b2, high, b2, top - 10);
+    // optics
+    ctx.strokeStyle = C.text; ctx.lineWidth = 3;
+    for (const [x, y, half] of [[b1, low, true], [b2, high, true], [b1, high, false], [b2, low, false]]) {
+      ctx.globalAlpha = half ? 0.6 : 1; line(x - 9, y + 9, x + 9, y - 9); ctx.globalAlpha = 1;
+    }
+    // phase shifter on upper arm
+    const px = (b1 + b2) / 2; ctx.fillStyle = '#d2a8ff'; ctx.fillRect(px - 14, high - 9, 28, 18);
+    ctx.fillStyle = '#000'; ctx.font = '11px system-ui'; ctx.textAlign = 'center'; ctx.fillText('φ', px, high + 4);
+    ctx.fillStyle = C.muted; ctx.fillText(`${Math.round((phi * 180) / Math.PI)}°`, px, high - 13);
+    // detectors glow by probability
+    const dets = [['D1', det + 14, high, probs.d1], ['D2', b2, top - 24, probs.d2]];
+    for (const [name, x, y, pr] of dets) {
+      ctx.fillStyle = `rgba(242,204,96,${0.08 + 0.92 * pr})`; ctx.beginPath(); ctx.arc(x, y, 13, 0, 2 * Math.PI); ctx.fill();
+      ctx.strokeStyle = C.muted; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = C.text; ctx.fillText(name, x, y + 4);
+      ctx.fillText(`${(pr * 100).toFixed(1)}%`, x + (name === 'D1' ? 0 : 38), y + (name === 'D1' ? 28 : 4));
+    }
+    ctx.textAlign = 'left'; ctx.fillStyle = '#f0f6fc'; ctx.beginPath(); ctx.arc(sx, low, 5, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui'; ctx.fillText('source', sx - 14, low + 18);
+  }
+
+  function draw() {
+    if (!W) return;
+    const phi = (store.values.mzPhase * Math.PI) / 180, r = machZehnder(phi);
+    ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, H);
+    const pw = stacked ? W : W / 2, x2 = stacked ? 0 : pw, y2 = stacked ? PH : 0;
+    const cls = stacked ? 'Classical: probabilities multiply' : 'Classical: probabilities multiply along edges, add across paths';
+    const qtm = stacked ? 'Quantum: amplitudes multiply, then square' : 'Quantum: amplitudes multiply, add across paths, then square';
+    panel(0, 0, pw, cls, { d1: r.d1.classical, d2: r.d2.classical }, phi);
+    panel(x2, y2, pw, qtm, { d1: r.d1.quantum, d2: r.d2.quantum }, phi);
+    ctx.strokeStyle = C.grid; ctx.beginPath();
+    if (stacked) { ctx.moveTo(8, PH); ctx.lineTo(W - 8, PH); } else { ctx.moveTo(pw, 8); ctx.lineTo(pw, H - 8); }
+    ctx.stroke();
+    if (stacked) return;
+    ctx.fillStyle = C.muted; ctx.font = '11px system-ui';
+    const f = (a) => `${a.re.toFixed(2)}${a.im >= 0 ? '+' : '−'}${Math.abs(a.im).toFixed(2)}i`;
+    ctx.fillText(`D1 path amplitudes: ${r.d1.pathAmps.map(f).join(' , ')}   D2: ${r.d2.pathAmps.map(f).join(' , ')}   (BS: t=1/√2, r=i/√2; D1 dark at φ=0 in quantum mode only)`, 10, H - 10);
+  }
+
+  window.addEventListener('resize', () => { resize(); dirty = true; });
+  let dirty = true;
+  store.subscribe((reason) => { if (reason === 'mzPhase') dirty = true; });
+  resize();
+  return { frame() { if (dirty) { draw(); dirty = false; } } };
+}
+
+return { createGraphView };
+})();
+__m['main'] = (async () => {
+const { store } = __m['state'];
+const { createControls } = __m['ui/controls'];
+const { createScreenView } = __m['views/screen'];
+
+const views = [];
+createControls(document.getElementById('controls'), store);
+views.push(createScreenView(document.getElementById('screen'), store));
+
+const optional = [
+  ['./views/phasor.js', 'createPhasorView', 'phasor'],
+  ['./views/field.js', 'createFieldView', 'field'],
+  ['./views/graph.js', 'createGraphView', 'graph'],
+];
+for (const [path, fn, id] of optional) {
+  const el = document.getElementById(id);
+  if (!el) continue;
+  try { const mod = __m[path.replace('./', '').replace('.js', '')]; views.push(mod[fn](el, store)); }
+  catch (e) { el.closest('section')?.remove(); console.info(`${id} view not available:`, e.message); }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  store.step(dt);
+  for (const v of views) v.frame(now / 1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+return {  };
+})();
+</script>
+</body>
+</html>
