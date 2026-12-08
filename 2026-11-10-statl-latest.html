@@ -928,8 +928,13 @@ const cfg = config;
 const $ = (sel) => document.querySelector(sel);
 const NS = 'http://www.w3.org/2000/svg';
 
+// ---- host: an optional embedder (the Reddit app) that stores progress and shares results itself ----
+// On a plain web page there is none and everything below runs exactly as before.
+const statl_host = globalThis.statl_host ?? null;
+
 // ---- storage (visitor's own browser only; every access guarded) ----
 function load_store() {
+  if (statl_host) return statl_host.load();
   try {
     const raw = localStorage.getItem(cfg.game.storage_key);
     const s = raw ? JSON.parse(raw) : {};
@@ -939,6 +944,10 @@ function load_store() {
   }
 }
 function save_store(s) {
+  if (statl_host) {
+    statl_host.save(s);
+    return;
+  }
   try {
     localStorage.setItem(cfg.game.storage_key, JSON.stringify(s));
   } catch {
@@ -1218,7 +1227,10 @@ function show_end() {
   const text = share_text(today, res, bonus_right, cfg);
   tpl.querySelector('.share-text').textContent = text;
   const btn = tpl.querySelector('#share');
-  btn.onclick = async () => {
+  if (statl_host?.share) {
+    btn.textContent = statl_host.share_label;
+    btn.onclick = () => statl_host.share(text, btn);
+  } else btn.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text);
       btn.textContent = 'Copied';
@@ -1234,6 +1246,7 @@ function show_end() {
     }
   };
   main.appendChild(tpl);
+  statl_host?.after_end?.(main);
 }
 
 // Resume where the visitor left off today.
