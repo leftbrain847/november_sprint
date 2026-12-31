@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta name="robots" content="noindex,nofollow">
+<meta name="sprint-public" content="yes"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knowledge Graph</title><meta name="description" content="Build a question by tapping, and let the links between facts answer it.">
+<style>
+:root{--bg:#f4f1ea;--card:#fff;--ink:#1d2330;--muted:#5d6472;--line:#d9d4c8;--accent:#1f5f5b;--soft:#e0eeeb;--warn:#8a3b12;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#14181d;--card:#1d232a;--ink:#edeff2;--muted:#a3abb7;--line:#343c46;--accent:#7fd0c7;--soft:#223835;--warn:#f0a77c}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:680px;margin:auto;padding:20px 16px 60px}h1{font-size:26px;margin:0}h2{font-size:15px;margin:26px 0 8px;color:var(--muted);font-weight:600}
+p{margin:6px 0;color:var(--muted)}button{font:inherit;color:inherit;cursor:pointer;min-height:40px;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:7px 12px;text-align:left}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.row{display:flex;flex-wrap:wrap;gap:8px}
+#ask{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:16px}
+#say{font-size:21px;line-height:1.75;font-weight:600}#say b{color:var(--accent);background:var(--soft);border-radius:7px;padding:2px 7px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.n{color:var(--muted);font-size:13px;margin-left:5px}.on{background:var(--soft);border-color:var(--accent)}
+.hit{display:block;width:100%;margin-bottom:8px}.hit strong{font-size:17px}.hit span{display:block;color:var(--muted);font-size:14px}.w{color:var(--warn)!important}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}summary{cursor:pointer;padding:8px 0;color:var(--muted)}
+#item li{margin:6px 0;list-style:none}#item ul{padding:0;margin:8px 0}
+</style></head><body><main>
+<h1>Knowledge Graph</h1><p>Build a question by tapping. The answer comes from following links between facts.</p>
+<h2>Try one</h2><div class="row" id="ex"></div>
+<section id="ask" aria-label="Your question"><div id="say" aria-live="polite"></div>
+<h2 id="nextH"></h2><div class="row" id="next"></div>
+<div class="row" style="margin-top:16px"><button id="and">And also…</button><button id="undo">Undo</button><button id="reset">Start over</button></div></section>
+<section id="item" hidden></section>
+<h2 id="count" aria-live="polite"></h2><div id="hits"></div>
+<details><summary>See the query</summary><pre id="code"></pre></details>
+<p id="about"></p>
+</main><script type="module">
+// Hand-written starter world (2026-12-30): well-known facts from general knowledge, not pulled from Wikidata.
+// One line per item: name | year | link: target, target; link: target. "?" after a target marks a withdrawn claim.
+const RAW = {
+person: `
+Marie Curie|1867|student_of: Gabriel Lippmann; spouse: Pierre Curie; won: Nobel Prize in Physics@1903, Nobel Prize in Chemistry@1911
+Pierre Curie|1859|spouse: Marie Curie; won: Nobel Prize in Physics@1903
+Irène Joliot-Curie|1897|child_of: Marie Curie, Pierre Curie; student_of: Paul Langevin; spouse: Frédéric Joliot-Curie; won: Nobel Prize in Chemistry@1935
+Frédéric Joliot-Curie|1900|spouse: Irène Joliot-Curie; won: Nobel Prize in Chemistry@1935
+Paul Langevin|1872|student_of: Pierre Curie
+Louis de Broglie|1892|student_of: Paul Langevin; won: Nobel Prize in Physics@1929
+Gabriel Lippmann|1845|won: Nobel Prize in Physics@1908
+Marguerite Perey|1909|student_of: Marie Curie
+Henri Becquerel|1852|won: Nobel Prize in Physics@1903
+Lord Rayleigh|1842|won: Nobel Prize in Physics@1904
+J. J. Thomson|1856|student_of: Lord Rayleigh; won: Nobel Prize in Physics@1906
+George Paget Thomson|1892|child_of: J. J. Thomson; won: Nobel Prize in Physics@1937
+Ernest Rutherford|1871|student_of: J. J. Thomson; won: Nobel Prize in Chemistry@1908
+James Chadwick|1891|student_of: Ernest Rutherford; won: Nobel Prize in Physics@1935
+William Henry Bragg|1862|student_of: J. J. Thomson; won: Nobel Prize in Physics@1915
+Lawrence Bragg|1890|child_of: William Henry Bragg; student_of: J. J. Thomson; won: Nobel Prize in Physics@1915
+Niels Bohr|1885|won: Nobel Prize in Physics@1922
+Aage Bohr|1922|child_of: Niels Bohr; won: Nobel Prize in Physics@1975
+William Ramsay|1852|won: Nobel Prize in Chemistry@1904
+Otto Hahn|1879|student_of: William Ramsay, Ernest Rutherford; won: Nobel Prize in Chemistry@1944
+Lise Meitner|1878|
+Wilhelm Röntgen|1845|won: Nobel Prize in Physics@1901
+Max Planck|1858|won: Nobel Prize in Physics@1918
+Max von Laue|1879|student_of: Max Planck; won: Nobel Prize in Physics@1914
+Walther Bothe|1891|student_of: Max Planck; won: Nobel Prize in Physics@1954
+Albert Einstein|1879|won: Nobel Prize in Physics@1921
+Enrico Fermi|1901|won: Nobel Prize in Physics@1938
+Emilio Segrè|1905|student_of: Enrico Fermi; won: Nobel Prize in Physics@1959
+Owen Chamberlain|1920|student_of: Enrico Fermi; won: Nobel Prize in Physics@1959
+Glenn Seaborg|1912|won: Nobel Prize in Chemistry@1951
+Edwin McMillan|1907|won: Nobel Prize in Chemistry@1951
+Albert Ghiorso|1915|
+Ernest Lawrence|1901|won: Nobel Prize in Physics@1939
+Sigurd Hofmann|1944|
+Victor Ninov|1959|
+Yuri Oganessian|1933|student_of: Georgy Flyorov
+Georgy Flyorov|1913|
+Jan Hendrik Schön|1970|
+Alfred Nobel|1833|
+Dmitri Mendeleev|1834|
+Nicolaus Copernicus|1473|
+Humphry Davy|1778|
+Andrés Manuel del Río|1764|
+Michael Faraday|1791|student_of: Humphry Davy
+Jöns Jacob Berzelius|1779|
+Carl Gustaf Mosander|1797|student_of: Jöns Jacob Berzelius
+Nils Gabriel Sefström|1787|student_of: Jöns Jacob Berzelius
+Per Teodor Cleve|1840|student_of: Carl Gustaf Mosander
+Robert Bunsen|1811|
+Gustav Kirchhoff|1824|
+Carl Auer von Welsbach|1858|student_of: Robert Bunsen
+Hermann von Helmholtz|1821|
+Heinrich Hertz|1857|student_of: Hermann von Helmholtz
+Wilhelm Wien|1864|student_of: Hermann von Helmholtz; won: Nobel Prize in Physics@1911
+Isaac Newton|1643|
+Carl Friedrich Gauss|1777|
+Bernhard Riemann|1826|student_of: Carl Friedrich Gauss
+Richard Dedekind|1831|student_of: Carl Friedrich Gauss
+Lord Kelvin|1824|
+Nikola Tesla|1856|
+Alessandro Volta|1745|
+André-Marie Ampère|1775|
+Georg Ohm|1789|
+James Watt|1736|
+James Prescott Joule|1818|
+Blaise Pascal|1623|
+Galileo Galilei|1564|
+Johannes Kepler|1571|
+Christiaan Huygens|1629|
+Giovanni Domenico Cassini|1625|
+William Herschel|1738|
+Caroline Herschel|1750|
+John Herschel|1792|child_of: William Herschel
+William Lassell|1799|
+Asaph Hall|1829|
+Giuseppe Piazzi|1746|
+Clyde Tombaugh|1906|
+Gerard Kuiper|1905|
+Carl Sagan|1934|student_of: Gerard Kuiper
+Edwin Hubble|1889|
+Ralph Fowler|1889|
+Paul Dirac|1902|student_of: Ralph Fowler; won: Nobel Prize in Physics@1933
+Subrahmanyan Chandrasekhar|1910|student_of: Ralph Fowler; won: Nobel Prize in Physics@1983`,
+element: `
+Polonium|1898|found_by: Marie Curie, Pierre Curie
+Radium|1898|found_by: Marie Curie, Pierre Curie
+Francium|1939|found_by: Marguerite Perey
+Argon|1894|found_by: Lord Rayleigh, William Ramsay
+Neon|1898|found_by: William Ramsay
+Krypton|1898|found_by: William Ramsay
+Xenon|1898|found_by: William Ramsay
+Protactinium|1917|found_by: Lise Meitner, Otto Hahn
+Technetium|1937|found_by: Emilio Segrè
+Astatine|1940|found_by: Emilio Segrè
+Neptunium|1940|found_by: Edwin McMillan
+Plutonium|1940|found_by: Glenn Seaborg, Edwin McMillan
+Americium|1944|found_by: Glenn Seaborg, Albert Ghiorso
+Curium|1944|found_by: Glenn Seaborg, Albert Ghiorso; named_after: Marie Curie, Pierre Curie
+Einsteinium|1952|found_by: Albert Ghiorso; named_after: Albert Einstein
+Fermium|1952|found_by: Albert Ghiorso; named_after: Enrico Fermi
+Mendelevium|1955|found_by: Albert Ghiorso, Glenn Seaborg; named_after: Dmitri Mendeleev
+Nobelium||named_after: Alfred Nobel
+Lawrencium|1961|found_by: Albert Ghiorso; named_after: Ernest Lawrence
+Rutherfordium||named_after: Ernest Rutherford
+Seaborgium|1974|found_by: Albert Ghiorso; named_after: Glenn Seaborg
+Bohrium|1981|named_after: Niels Bohr
+Meitnerium|1982|named_after: Lise Meitner
+Darmstadtium|1994|found_by: Sigurd Hofmann, Victor Ninov
+Roentgenium|1994|found_by: Sigurd Hofmann, Victor Ninov; named_after: Wilhelm Röntgen
+Copernicium|1996|found_by: Sigurd Hofmann, Victor Ninov; named_after: Nicolaus Copernicus
+Oganesson|2002|found_by: Yuri Oganessian; named_after: Yuri Oganessian
+Sodium|1807|found_by: Humphry Davy
+Potassium|1807|found_by: Humphry Davy
+Calcium|1808|found_by: Humphry Davy
+Barium|1808|found_by: Humphry Davy
+Selenium|1817|found_by: Jöns Jacob Berzelius
+Cerium|1803|found_by: Jöns Jacob Berzelius
+Lanthanum|1839|found_by: Carl Gustaf Mosander
+Erbium|1843|found_by: Carl Gustaf Mosander
+Terbium|1843|found_by: Carl Gustaf Mosander
+Vanadium|1801|found_by: Andrés Manuel del Río, Nils Gabriel Sefström
+Holmium|1879|found_by: Per Teodor Cleve
+Thulium|1879|found_by: Per Teodor Cleve
+Caesium|1860|found_by: Robert Bunsen, Gustav Kirchhoff
+Rubidium|1861|found_by: Robert Bunsen, Gustav Kirchhoff
+Praseodymium|1885|found_by: Carl Auer von Welsbach
+Neodymium|1885|found_by: Carl Auer von Welsbach`,
+finding: `
+Electron|1897|found_by: J. J. Thomson
+Neutron|1932|found_by: James Chadwick
+Antiproton|1955|found_by: Emilio Segrè, Owen Chamberlain
+X-rays|1895|found_by: Wilhelm Röntgen
+Radioactivity|1896|found_by: Henri Becquerel
+Nuclear fission|1938|found_by: Otto Hahn, Lise Meitner
+Artificial radioactivity|1934|found_by: Irène Joliot-Curie, Frédéric Joliot-Curie
+Electromagnetic induction|1831|found_by: Michael Faraday
+Benzene|1825|found_by: Michael Faraday
+Radio waves|1887|found_by: Heinrich Hertz
+General relativity|1915|found_by: Albert Einstein
+First claim of element 118|1999|found_by: Victor Ninov?
+Molecular transistor results|2001|found_by: Jan Hendrik Schön?`,
+world: `
+Io|1610|found_by: Galileo Galilei
+Europa|1610|found_by: Galileo Galilei
+Ganymede|1610|found_by: Galileo Galilei
+Callisto|1610|found_by: Galileo Galilei
+Titan|1655|found_by: Christiaan Huygens
+Iapetus|1671|found_by: Giovanni Domenico Cassini
+Rhea|1672|found_by: Giovanni Domenico Cassini
+Tethys|1684|found_by: Giovanni Domenico Cassini
+Dione|1684|found_by: Giovanni Domenico Cassini
+Uranus|1781|found_by: William Herschel
+Titania|1787|found_by: William Herschel
+Oberon|1787|found_by: William Herschel
+Enceladus|1789|found_by: William Herschel
+Mimas|1789|found_by: William Herschel
+Comet Herschel–Rigollet|1788|found_by: Caroline Herschel; named_after: Caroline Herschel
+Triton|1846|found_by: William Lassell
+Ariel|1851|found_by: William Lassell
+Umbriel|1851|found_by: William Lassell
+Phobos|1877|found_by: Asaph Hall
+Deimos|1877|found_by: Asaph Hall
+Ceres|1801|found_by: Giuseppe Piazzi
+Pluto|1930|found_by: Clyde Tombaugh
+Miranda|1948|found_by: Gerard Kuiper
+Nereid|1949|found_by: Gerard Kuiper`,
+asteroid: `
+281 Lucretia||named_after: Caroline Herschel
+697 Galilea||named_after: Galileo Galilei
+1000 Piazzia||named_after: Giuseppe Piazzi
+1001 Gaussia||named_after: Carl Friedrich Gauss
+1069 Planckia||named_after: Max Planck
+1134 Kepler||named_after: Johannes Kepler
+1604 Tombaugh||named_after: Clyde Tombaugh
+1776 Kuiper||named_after: Gerard Kuiper
+1958 Chandra||named_after: Subrahmanyan Chandrasekhar
+2000 Herschel||named_after: William Herschel
+2001 Einstein||named_after: Albert Einstein
+2069 Hubble||named_after: Edwin Hubble
+2244 Tesla||named_after: Nikola Tesla
+2709 Sagan||named_after: Carl Sagan
+2801 Huygens||named_after: Christiaan Huygens
+3299 Hall||named_after: Asaph Hall
+3948 Bohr||named_after: Niels Bohr
+4856 Seaborg||named_after: Glenn Seaborg
+6999 Meitner||named_after: Lise Meitner
+7000 Curie||named_after: Marie Curie
+8000 Isaac Newton||named_after: Isaac Newton
+8103 Fermi||named_after: Enrico Fermi
+24101 Cassini||named_after: Giovanni Domenico Cassini
+37582 Faraday||named_after: Michael Faraday`,
+mission: `
+Galileo|1989|named_after: Galileo Galilei
+Cassini–Huygens|1997|named_after: Giovanni Domenico Cassini, Christiaan Huygens
+Einstein Observatory|1978|named_after: Albert Einstein
+Hubble Space Telescope|1990|named_after: Edwin Hubble
+Chandra X-ray Observatory|1999|named_after: Subrahmanyan Chandrasekhar
+Fermi Space Telescope|2008|named_after: Enrico Fermi
+Kepler Space Telescope|2009|named_after: Johannes Kepler
+Herschel Space Observatory|2009|named_after: William Herschel, Caroline Herschel
+Planck|2009|named_after: Max Planck`,
+unit: `
+curie||named_after: Pierre Curie
+becquerel||named_after: Henri Becquerel
+newton||named_after: Isaac Newton
+gauss||named_after: Carl Friedrich Gauss
+hertz||named_after: Heinrich Hertz
+kelvin||named_after: Lord Kelvin
+tesla||named_after: Nikola Tesla
+volt||named_after: Alessandro Volta
+ampere||named_after: André-Marie Ampère
+ohm||named_after: Georg Ohm
+watt||named_after: James Watt
+joule||named_after: James Prescott Joule
+pascal||named_after: Blaise Pascal
+farad||named_after: Michael Faraday`,
+prize: `
+Nobel Prize in Physics|1901|named_after: Alfred Nobel
+Nobel Prize in Chemistry|1901|named_after: Alfred Nobel`
+};
+const things = ["element", "finding", "world", "asteroid", "mission", "unit", "prize"];
+const WORLD = {
+  title: "Knowledge Graph",
+  types: { person: ["person", "people", "born"], element: ["element", "elements", "found"], finding: ["discovery", "discoveries", "found"], world: ["moon, planet or comet", "moons, planets and comets", "found"], asteroid: ["asteroid", "asteroids", ""], mission: ["space mission", "space missions", "launched"], unit: ["unit", "units", ""], prize: ["prize", "prizes", "first given"] },
+  // the short property list: [says forward, says backward, from types, to types]
+  props: {
+    student_of: ["studied under", "taught", ["person"], ["person"]],
+    child_of: ["is a child of", "is a parent of", ["person"], ["person"]],
+    spouse: ["married", "married", ["person"], ["person"]],
+    won: ["won", "was won by", ["person"], ["prize"]],
+    found_by: ["was found by", "found", ["element", "finding", "world"], ["person"]],
+    named_after: ["is named after", "gave their name to", things, ["person"]]
+  },
+  examples: [
+    ["Elements found by a student of another element's finder", { type: "element", all: [["found_by", "student_of", "~found_by:element"]] }],
+    ["Children of prize winners who won too", { type: "person", all: [["won"], ["child_of", "won"]] }],
+    ["Who has both a unit and an asteroid?", { type: "person", all: [["~named_after:unit"], ["~named_after:asteroid"]] }],
+    ["Missions named after someone who found a moon or planet", { type: "mission", all: [["named_after", "~found_by:world"]] }],
+    ["People with a withdrawn discovery", { type: "person", all: [["~found_by!"]] }]
+  ],
+  raw: RAW
+};
+// The graph engine: items, statements, a property list, a shape check and one query shape. Knows nothing about science.
+// Item: {id, type, name, year, facts: [{p, to, year?, withdrawn?}]}. IDs are the engine's own; names are only labels.
+// Query: {type, all: [chain, ...]}: items of a type that satisfy every chain. A chain is a list of steps:
+//   "prop" follows a link, "~prop:type" follows it backward to that type, "=id" pins the item reached, "!" at the end asks for withdrawn claims.
+function load(world) {
+  const items = [], byName = {};
+  for (const [type, text] of Object.entries(world.raw)) for (const line of text.trim().split("\n")) {
+    const [name, year, links] = line.split("|");
+    const it = { id: "K" + (items.length + 1), type, name, year: year ? Number(year) : null, facts: [], links: links || "" };
+    if (byName[type + "/" + name]) throw new Error("twice: " + name);
+    byName[type + "/" + name] = it; items.push(it);
+  }
+  const g = { world, items, byId: Object.fromEntries(items.map(i => [i.id, i])), back: {} };
+  for (const it of items) {
+    for (const part of it.links.split(";").map(s => s.trim()).filter(Boolean)) {
+      const at = part.indexOf(":"), p = part.slice(0, at), def = world.props[p];
+      if (!def) throw new Error(`${it.name}: unknown property ${p}`);
+      if (!def[2].includes(it.type)) throw new Error(`${it.name}: a ${it.type} can't have ${p}`);
+      for (let v of part.slice(at + 1).split(",").map(s => s.trim())) {
+        const f = { p }; if (v.endsWith("?")) { f.withdrawn = true; v = v.slice(0, -1); }
+        const [name, y] = v.split("@"); if (y) f.year = Number(y);
+        const to = def[3].map(t => byName[t + "/" + name]).find(Boolean);
+        if (!to) throw new Error(`${it.name}: ${p} points at nothing: ${name}`);
+        f.to = to.id; it.facts.push(f); (g.back[to.id] ||= []).push({ ...f, to: it.id });
+      }
+    }
+    delete it.links;
+  }
+  return g;
+}
+function parse(step) {
+  const m = /^(~?)([a-z_]+)(?::([a-z]+))?(?:=(K\d+))?(!?)$/.exec(step);
+  if (!m) throw new Error("bad step " + step);
+  return { back: !!m[1], p: m[2], type: m[3], pin: m[4], withdrawn: !!m[5] };
+}
+function follow(g, id, step) {
+  const s = typeof step === "string" ? parse(step) : step;
+  return (s.back ? g.back[id] || [] : g.byId[id].facts).filter(f => f.p === s.p && !!f.withdrawn === s.withdrawn && (!s.type || g.byId[f.to].type === s.type) && (!s.pin || s.pin === f.to));
+}
+/** The links that satisfy a chain from an item, or null. A chain never comes back to an item it already used. */
+function path(g, id, chain, used = [id]) {
+  if (!chain.length) return [];
+  for (const f of follow(g, id, chain[0])) {
+    if (used.includes(f.to)) continue;
+    const rest = path(g, f.to, chain.slice(1), [...used, f.to]);
+    if (rest) return [{ ...f, back: parse(chain[0]).back }, ...rest];
+  }
+  return null;
+}
+function run(g, q) {
+  const out = [];
+  for (const it of g.items) {
+    if (it.type !== q.type) continue;
+    const paths = q.all.map(c => path(g, it.id, c));
+    if (paths.every(Boolean)) out.push({ it, paths });
+  }
+  return out;
+}
+/** Every step that can come next on chain k and still leaves an answer, with how many answers it leaves. */
+function next(g, q, k) {
+  const chain = q.all[k] || [], steps = new Set(), found = [];
+  const last = chain.length ? parse(chain[chain.length - 1]) : null;
+  const types = !last ? [q.type] : last.type ? [last.type] : last.back ? g.world.props[last.p][2] : g.world.props[last.p][3];
+  for (const t of types) for (const [p, d] of Object.entries(g.world.props)) {
+    if (d[2].includes(t)) steps.add(p);
+    if (d[3].includes(t)) for (const from of d[2]) steps.add(`~${p}:${from}`);
+  }
+  for (const s of steps) {
+    const all = q.all.slice(); all[k] = [...chain, s];
+    const n = run(g, { type: q.type, all }).length; if (n) found.push({ step: s, n });
+  }
+  return found;
+}
+/** A step in plain words: [what the link says, what it reaches]. */
+function say(g, step) {
+  const { types: T, props: P } = g.world, s = parse(step), d = P[s.p], reach = s.type ? [s.type] : s.back ? d[2] : d[3];
+  const one = w => (/^[aeiou]/.test(w) && w !== "unit" ? "an " : "a ") + w;
+  return [(s.withdrawn ? "had a withdrawn claim: " : "") + d[s.back ? 1 : 0], s.pin ? g.byId[s.pin].name : reach.length === 1 ? one(T[reach[0]][0]) : "something"];
+}
+
+const g = load(WORLD), $ = id => document.getElementById(id), T = WORLD.types, P = WORLD.props;
+let q = { type: null, all: [] }, k = 0;
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const btn = (text, go, n, cls) => { const b = el("button", text, cls); b.type = "button"; if (n != null) b.append(el("span", n, "n")); b.onclick = go; return b; };
+const words = step => say(g, step);
+const after = step => { const s = parse(step); return s.type || (P[s.p][s.back ? 2 : 3].length === 1 ? P[s.p][s.back ? 2 : 3][0] : ""); };
+const label = step => words(step).join(" ");
+function sentence() {
+  const s = $("say"); s.replaceChildren();
+  if (!q.type) { s.textContent = "Find…"; return; }
+  s.append("Find ", el("b", T[q.type][1]));
+  q.all.forEach((c, i) => { if (i) s.append(" and also"); let at = q.type; c.forEach(x => { let [v, o] = words(x); if (at === q.type && x === c[0]) v = v.replace(/^was /, "were ").replace(/^is /, "are "); s.append((at === "person" ? " who " : " that ") + v + " ", el("b", o)); at = after(x); }); });
+}
+function sparql() {
+  let n = 0; const lines = [`?x is a ${q.type} .`];
+  q.all.forEach(c => { let at = "?x"; c.forEach(st => { const s = parse(st), to = "?a" + ++n; lines.push((s.back ? `${to} ${s.p} ${at}` : `${at} ${s.p} ${to}`) + (s.withdrawn ? " (withdrawn)" : "") + " ." + (s.type ? ` ${to} is a ${s.type} .` : "")); at = to; }); });
+  return "find ?x where {\n  " + lines.join("\n  ") + "\n}";
+}
+const dated = it => it.name + (it.year && T[it.type][2] ? ` (${T[it.type][2]} ${it.year})` : "");
+function trail(it, path) { let at = it; return path.map(f => { const to = g.byId[f.to], t = `${at.name} ${P[f.p][f.back ? 1 : 0]} ${to.name}${f.year ? " in " + f.year : ""}${f.withdrawn ? " (withdrawn)" : ""}`; at = to; return t; }).join(" → "); }
+function open(id) {
+  const it = g.byId[id], box = $("item"); box.hidden = false; box.replaceChildren(el("h2", "Walk the links"), el("strong", dated(it)));
+  const ul = el("ul");
+  for (const [list, side] of [[it.facts, 0], [g.back[id] || [], 1]]) for (const f of list) {
+    const li = el("li"); li.append(btn(`${P[f.p][side]} ${g.byId[f.to].name}${f.year ? ", " + f.year : ""}${f.withdrawn ? " (withdrawn)" : ""}`, () => open(f.to), null, f.withdrawn ? "w" : "")); ul.append(li);
+  }
+  if (!ul.children.length) ul.append(el("li", "No links recorded."));
+  box.append(ul, btn("Close", () => { box.hidden = true; })); box.scrollIntoView({ block: "start" });
+}
+function draw() {
+  sentence(); const nx = $("next"); nx.replaceChildren(); $("item").hidden = true;
+  if (!q.type) { $("nextH").textContent = "Pick what to look for"; Object.keys(T).forEach(t => nx.append(btn(T[t][1], () => { q = { type: t, all: [] }; k = 0; draw(); }, g.items.filter(i => i.type === t).length))); }
+  else {
+    const opts = (q.all[k] || []).some(s => s.endsWith("!")) ? [] : next(g, q, k);
+    $("nextH").textContent = opts.length ? "Tap what comes next" : "Nothing more to add here";
+    opts.sort((a, b) => b.n - a.n).forEach(o => nx.append(btn("that " + label(o.step), () => { q.all[k] = [...(q.all[k] || []), o.step]; draw(); }, o.n)));
+  }
+  $("and").disabled = !(q.all[k] || []).length; $("undo").disabled = $("reset").disabled = !q.type;
+  const hits = q.type ? run(g, q) : []; $("hits").replaceChildren(); $("count").textContent = q.type ? `${hits.length} ${hits.length === 1 ? "answer" : "answers"}` : "";
+  hits.forEach(h => { const b = btn("", () => open(h.it.id), null, "hit"); b.append(el("strong", dated(h.it))); h.paths.filter(p => p.length).forEach(p => b.append(el("span", trail(h.it, p)))); $("hits").append(b); });
+  $("code").textContent = q.type ? sparql() : "Pick something first.";
+}
+$("and").onclick = () => { k = q.all.length; draw(); };
+$("undo").onclick = () => { if (k >= q.all.length && q.all.length) k = q.all.length - 1; else if (q.all[k]?.length) { q.all[k].pop(); if (!q.all[k].length) { q.all.pop(); k = Math.max(0, q.all.length - 1); } } else q = { type: null, all: [] }; draw(); };
+$("reset").onclick = () => { q = { type: null, all: [] }; k = 0; draw(); };
+WORLD.examples.forEach(([t, e]) => $("ex").append(btn(t, () => { q = structuredClone(e); k = q.all.length - 1; draw(); $("ask").scrollIntoView({ block: "start" }); })));
+$("about").textContent = `${g.items.length} items and ${g.items.reduce((n, i) => n + i.facts.length, 0)} links. This is a starter set written by hand from well-known facts, not yet a pull from Wikidata, so an answer means "none recorded here", not "none".`;
+draw();
+</script></body></html>
